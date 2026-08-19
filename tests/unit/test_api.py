@@ -1,0 +1,59 @@
+import asyncio
+from pathlib import Path
+from typing import cast
+
+from fastapi.testclient import TestClient
+
+from apps.api.main import create_app
+from config.settings import AppSettings, ProviderSettings, StorageSettings
+from trading_backend.bootstrap import AppContainer
+
+
+def test_health_endpoint() -> None:
+    app = create_app(AppSettings(app_env="test"))
+    client = TestClient(app)
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "trading-backend"}
+
+
+def test_ready_endpoint() -> None:
+    app = create_app(AppSettings(app_env="test"))
+    client = TestClient(app)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "storage": "InMemoryStorage",
+    }
+
+
+def test_bot_status_endpoint_reads_shared_storage(tmp_path: Path) -> None:
+    app = create_app(
+        AppSettings(
+            app_env="test",
+            providers=ProviderSettings(storage="json_file"),
+            storage=StorageSettings(path=str(tmp_path)),
+        )
+    )
+    container = cast(AppContainer, app.state.container)
+    asyncio.run(container.storage.save("bot/status", {"state": "idle"}))
+    client = TestClient(app)
+
+    response = client.get("/bot/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"state": "idle"}
+
+
+def test_latest_order_endpoint_returns_404_when_missing() -> None:
+    app = create_app(AppSettings(app_env="test"))
+    client = TestClient(app)
+
+    response = client.get("/orders/latest")
+
+    assert response.status_code == 404
