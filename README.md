@@ -14,6 +14,18 @@ workers, strategies, broker adapters, and execution logic belong in
 - `GET /signals/latest`
 - `GET /orders/latest`
 
+The version 1 engine ingestion contract is published in OpenAPI:
+
+- `POST /v1/heartbeats`
+- `POST /v1/bot-cycles`
+- `POST /v1/backtest-reports`
+- `POST /v1/signals`
+- `POST /v1/order-events`
+
+These endpoints require `Authorization: Bearer <token>` and an
+`Idempotency-Key` UUID. They return `503 ingestion_unavailable` until the
+PostgreSQL ingestion service is connected in the next integration step.
+
 ## Local development
 
 ```bash

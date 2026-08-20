@@ -1,21 +1,40 @@
 from __future__ import annotations
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-
 from config.logging import configure_logging
 from config.settings import AppSettings, get_settings
+from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+
+from apps.api.errors import (
+    ApiError,
+    api_error_handler,
+    ingestion_unavailable_handler,
+    validation_error_handler,
+)
+from apps.api.routes.ingestion import router as ingestion_router
 from trading_backend.bootstrap import AppContainer, build_container
+from trading_backend.ingestion import IngestionService, IngestionUnavailableError
 from trading_backend.storage.serialization import JsonValue, to_jsonable
 
 
-def create_app(settings: AppSettings | None = None) -> FastAPI:
+def create_app(
+    settings: AppSettings | None = None,
+    ingestion_service: IngestionService | None = None,
+) -> FastAPI:
     app_settings = settings or get_settings()
     configure_logging(app_settings.logging)
-    container = build_container(app_settings)
+    container = build_container(app_settings, ingestion_service)
 
     app = FastAPI(title=app_settings.app_name, version=app_settings.version)
     app.state.container = container
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.add_exception_handler(
+        IngestionUnavailableError,
+        ingestion_unavailable_handler,
+    )
+    app.add_exception_handler(RequestValidationError, validation_error_handler)
+    app.include_router(ingestion_router)
 
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
