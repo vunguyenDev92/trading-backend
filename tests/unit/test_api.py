@@ -2,10 +2,10 @@ import asyncio
 from pathlib import Path
 from typing import cast
 
-from fastapi.testclient import TestClient
-
 from apps.api.main import create_app
 from config.settings import AppSettings, ProviderSettings, StorageSettings
+from fastapi.testclient import TestClient
+
 from trading_backend.bootstrap import AppContainer
 
 
