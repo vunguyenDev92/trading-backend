@@ -31,6 +31,12 @@ services:
       - "${API_PUBLISHED_PORT:-8000}:8000"
     volumes:
       - backend_runtime:/app/runtime
+    # `shared` is owned by this project and joined as external by
+    # trading-engine, so the bot can reach http://backend:8000. `default` is
+    # still needed to reach postgres and redis.
+    networks:
+      - default
+      - shared
 
   # Lint, typecheck and tests. Source is mounted so no rebuild is needed.
   # Usage: docker compose run --rm tests
@@ -85,6 +91,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+networks:
+  default:
+  shared:
+    name: trading-shared
 
 volumes:
   backend_runtime:

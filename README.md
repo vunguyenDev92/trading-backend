@@ -119,16 +119,43 @@ Nested settings use `__`. See `.env.example` for the full list.
 | `AUTH__INGESTION_TOKENS` | comma-separated bearer allowlist; empty rejects all |
 | `REDIS__URL` | reserved; not yet used on any request path |
 
+## Running with trading-engine
+
+The bot in [`trading-engine`](../trading-engine) reports its cycles here. This
+compose project owns a network named `trading-shared`, which the engine project
+joins as external, so start this one first:
+
+```bash
+# in trading-backend
+make up
+
+# in trading-engine
+docker compose run --rm -e BOT__RUN_MODE=once bot
+```
+
+The bot then reaches the API at `http://backend:8000` and its rows appear in
+`heartbeats` and `bot_cycles`:
+
+```bash
+docker compose exec postgres psql -U trading -d trading \
+  -c "SELECT bot_id, cycle_id, status, timeframe FROM bot_cycles;"
+```
+
+`CycleStatus` carries the engine's own statuses (`no_signal`, `news_blocked`,
+`position_open`, `order_rejected`) alongside the generic ones. The engine's
+`API_PUBLISHED_PORT` defaults to 8001 so its API does not collide with this one.
+
 ## Known gaps
 
-- **No producer yet.** Nothing writes to `POST /v1/*`. The engine repository
-  still shares state with its own API through JSON files on a volume and has no
-  HTTP publisher, so end-to-end data only flows once that is built.
-- **The contract cannot yet accept the engine's real cycle data.** The engine
-  emits `last_cycle_status: "no_signal"`, which `CycleStatus` does not define,
-  and a bare `symbol`/`timeframe` pair where `BotCycleRequest` wants a full
-  `Instrument` list. A mapping layer plus an enum widening is needed. Enum
-  values are stored as `String`, so widening needs no migration.
+- **Only heartbeats and bot cycles are published.** Signals and order events
+  have working endpoints but no producer yet: the engine's `Signal` has an
+  optional `entry_price` where `SignalRequest` requires a positive
+  `reference_price`, an optional `reason` where `rationale` must be non-empty,
+  and no `valid_until` at all. Those need deliberate fallbacks, not a blind map.
+- **Learning data has no contract.** `FeatureSnapshot` and `TradeExperience`
+  live only in the engine's in-memory stores, so they are lost on restart.
+  `POST /v1/feature-snapshots` and `POST /v1/trade-experiences` plus a paginated
+  read API are what an offline trainer would need.
 - **Read APIs are still JSON-file backed.** `/bot/*`, `/signals/latest` and
   `/orders/latest` do not read from PostgreSQL yet.
 - **`/ready` does not probe anything.** It reports the storage class name and
