@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEV_DSN: postgresql+asyncpg://trading:trading@postgres:5432/trading
+
+jobs:
+  quality:
+    name: lint, typecheck, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      # Docker is the only supported toolchain, so CI runs exactly what a
+      # developer runs locally: no host Python, no Poetry.
+      - name: Build images
+        run: docker compose build tests backend
+
+      - name: Start infrastructure
+        run: docker compose up -d --wait postgres redis
+
+      - name: Create test database
+        run: |
+          docker compose exec -T postgres \
+            psql -U trading -d trading -c "CREATE DATABASE trading_test" || true
+
+      - name: Lint
+        run: docker compose --profile test run --rm --no-deps tests ruff check .
+
+      - name: Format
+        run: |
+          docker compose --profile test run --rm --no-deps tests \
+            ruff format --check .
+
+      - name: Typecheck
+        run: |
+          docker compose --profile test run --rm --no-deps tests \
+            mypy src apps config tests
+
+      - name: Unit and integration tests
+        run: docker compose --profile test run --rm tests pytest
+
+      - name: Apply migrations
+        run: docker compose run --rm backend alembic upgrade head
+
+      # Fails when a model change was merged without a migration.
+      - name: Migration drift
+        run: |
+          docker compose --profile test run --rm \
+            -e DATABASE__DSN=$DEV_DSN tests alembic check
+
+      - name: API boots and answers
+        run: |
+          docker compose up -d --wait backend
+          curl --fail --silent --show-error http://localhost:8000/health
+
+      - name: Container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down --volumes --remove-orphans

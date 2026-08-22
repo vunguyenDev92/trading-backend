@@ -208,7 +208,9 @@ class OrderEventRequest(IngestionEvent):
 class IngestionReceipt(ContractModel):
     resource_id: UUID
     resource_type: ResourceType
-    status: Literal["recorded"] = "recorded"
+    # "recorded" is returned with 201 for a first write; "replayed" is returned
+    # with 200 when the same Idempotency-Key carried the same payload.
+    status: Literal["recorded", "replayed"] = "recorded"
     idempotency_key: UUID
     received_at: AwareDatetime
 
@@ -217,6 +219,7 @@ ErrorCode = Literal[
     "validation_error",
     "unauthorized",
     "idempotency_conflict",
+    "duplicate_event",
     "ingestion_unavailable",
 ]
 
