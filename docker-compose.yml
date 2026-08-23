@@ -1,23 +1,103 @@
 name: trading-backend-dev
 
+# Infrastructure wiring (service hostnames, credentials) lives here.
+# Behavioural configuration belongs in an optional .env, copied from .env.example.
+x-backend-env: &backend-env
+  APP_ENV: development
+  API__HOST: 0.0.0.0
+  API__PORT: 8000
+  PROVIDERS__STORAGE: json_file
+  PROVIDERS__INGESTION: postgres
+  STORAGE__PATH: /app/runtime/storage
+  DATABASE__DSN: postgresql+asyncpg://trading:trading@postgres:5432/trading
+  REDIS__URL: redis://redis:6379/0
+  AUTH__INGESTION_TOKENS: local-dev-token
+
 services:
   backend:
-    build: .
+    build:
+      context: .
+      target: runtime
+    environment: *backend-env
     env_file:
-      - .env.example
+      - path: .env
+        required: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       - "${API_PUBLISHED_PORT:-8000}:8000"
     volumes:
       - backend_runtime:/app/runtime
+    # `shared` is owned by this project and joined as external by
+    # trading-engine, so the bot can reach http://backend:8000. `default` is
+    # still needed to reach postgres and redis.
+    networks:
+      - default
+      - shared
+
+  # Lint, typecheck and tests. Source is mounted so no rebuild is needed.
+  # Usage: docker compose run --rm tests
+  tests:
+    build:
+      context: .
+      target: dev
+    profiles: ["test"]
+    # Deliberately NOT *backend-env. Anything named like an AppSettings field
+    # leaks into unit tests that assert on defaults, so the test database is
+    # passed under a name AppSettings ignores.
+    environment:
+      TEST_DATABASE_DSN: postgresql+asyncpg://trading:trading@postgres:5432/trading_test
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src
+      - ./apps:/app/apps
+      - ./config:/app/config
+      - ./tests:/app/tests
+      - ./alembic:/app/alembic
+      - ./alembic.ini:/app/alembic.ini
+      - ./pyproject.toml:/app/pyproject.toml
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: trading
+      POSTGRES_DB: trading
+    ports:
+      - "${POSTGRES_PUBLISHED_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)\"",
-        ]
-      interval: 30s
+      test: ["CMD-SHELL", "pg_isready -U trading -d trading"]
+      interval: 5s
       timeout: 5s
-      retries: 3
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PUBLISHED_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  default:
+  shared:
+    name: trading-shared
 
 volumes:
   backend_runtime:
+  postgres_data:
+  redis_data:

@@ -5,7 +5,8 @@ from copy import deepcopy
 import pytest
 from pydantic import ValidationError
 
-from trading_backend.contracts.v1 import SignalRequest
+from trading_backend.contracts.v1 import BotCycleRequest, SignalRequest
+from trading_backend.contracts.v1.ingestion import CycleStatus
 
 
 def signal_payload() -> dict[str, object]:
@@ -73,3 +74,52 @@ def test_signal_contract_rejects_unknown_fields() -> None:
 
     with pytest.raises(ValidationError):
         SignalRequest.model_validate(payload)
+
+
+def bot_cycle_payload(status: str) -> dict[str, object]:
+    return {
+        "schema_version": "1.0",
+        "bot_id": "trading-engine-bot",
+        "run_id": "10000000-0000-4000-8000-000000000001",
+        "event_id": "10000000-0000-4000-8000-000000000005",
+        "occurred_at": "2026-08-20T10:00:00Z",
+        "metadata": {"candle_count": 0},
+        "cycle_id": "10000000-0000-4000-8000-000000000004",
+        "status": status,
+        "timeframe": "M1",
+        "instruments": [
+            {
+                "asset_class": "forex",
+                "venue": "mt5-demo",
+                "symbol": "EURUSD",
+                "currency": "USD",
+            }
+        ],
+        "started_at": "2026-08-20T09:59:00Z",
+        "completed_at": "2026-08-20T10:00:00Z",
+        "error": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "completed",
+        "failed",
+        # The engine reports these four; before they were widened into
+        # CycleStatus every one of them was rejected with a 422.
+        "no_signal",
+        "news_blocked",
+        "position_open",
+        "order_rejected",
+    ],
+)
+def test_bot_cycle_contract_accepts_every_engine_status(status: str) -> None:
+    command = BotCycleRequest.model_validate(bot_cycle_payload(status))
+
+    assert command.status == CycleStatus(status)
+
+
+def test_bot_cycle_contract_still_rejects_an_unknown_status() -> None:
+    with pytest.raises(ValidationError):
+        BotCycleRequest.model_validate(bot_cycle_payload("teleported"))

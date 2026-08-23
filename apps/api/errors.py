@@ -8,7 +8,11 @@ from fastapi.responses import JSONResponse
 from pydantic import JsonValue
 
 from trading_backend.contracts.v1.ingestion import ErrorCode, ErrorResponse
-from trading_backend.ingestion import IngestionUnavailableError
+from trading_backend.ingestion import (
+    DuplicateEventError,
+    IdempotencyConflictError,
+    IngestionUnavailableError,
+)
 
 
 class ApiError(Exception):
@@ -43,6 +47,24 @@ async def ingestion_unavailable_handler(
         message=str(error),
     )
     return JSONResponse(status_code=503, content=response.model_dump(mode="json"))
+
+
+async def idempotency_conflict_handler(
+    _request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    error = cast(IdempotencyConflictError, exc)
+    response = ErrorResponse(code="idempotency_conflict", message=str(error))
+    return JSONResponse(status_code=409, content=response.model_dump(mode="json"))
+
+
+async def duplicate_event_handler(
+    _request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    error = cast(DuplicateEventError, exc)
+    response = ErrorResponse(code="duplicate_event", message=str(error))
+    return JSONResponse(status_code=409, content=response.model_dump(mode="json"))
 
 
 async def validation_error_handler(

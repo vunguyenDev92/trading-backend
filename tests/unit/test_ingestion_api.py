@@ -6,8 +6,15 @@ from uuid import UUID
 
 import pytest
 from apps.api.main import create_app
-from config.settings import AppSettings
+from config.settings import AppSettings, AuthSettings
 from fastapi.testclient import TestClient
+from tests.payloads import (
+    backtest_report_payload,
+    bot_cycle_payload,
+    heartbeat_payload,
+    order_event_payload,
+    signal_payload,
+)
 
 from trading_backend.contracts.v1 import (
     BacktestReportRequest,
@@ -20,115 +27,18 @@ from trading_backend.contracts.v1 import (
 from trading_backend.contracts.v1.ingestion import ResourceType
 
 IDEMPOTENCY_KEY = "20000000-0000-4000-8000-000000000001"
+INGESTION_TOKEN = "contract-test-token"  # noqa: S105
 AUTH_HEADERS = {
-    "Authorization": "Bearer contract-test-token",
+    "Authorization": f"Bearer {INGESTION_TOKEN}",
     "Idempotency-Key": IDEMPOTENCY_KEY,
 }
 
 
-def common_event(event_id: str) -> dict[str, object]:
-    return {
-        "schema_version": "1.0",
-        "bot_id": "paper-bot-01",
-        "run_id": "10000000-0000-4000-8000-000000000001",
-        "event_id": event_id,
-        "occurred_at": "2026-08-20T10:00:00Z",
-        "metadata": {"environment": "paper"},
-    }
-
-
-def instrument() -> dict[str, object]:
-    return {
-        "asset_class": "crypto",
-        "venue": "binance",
-        "symbol": "BTCUSDT",
-        "currency": "USDT",
-    }
-
-
-def heartbeat_payload() -> dict[str, object]:
-    return {
-        **common_event("10000000-0000-4000-8000-000000000010"),
-        "status": "running",
-        "engine_version": "0.1.0",
-        "strategy_version": "1.0.0",
-    }
-
-
-def bot_cycle_payload() -> dict[str, object]:
-    return {
-        **common_event("10000000-0000-4000-8000-000000000020"),
-        "cycle_id": "10000000-0000-4000-8000-000000000021",
-        "status": "completed",
-        "timeframe": "1h",
-        "instruments": [instrument()],
-        "started_at": "2026-08-20T09:59:00Z",
-        "completed_at": "2026-08-20T10:00:00Z",
-        "error": None,
-    }
-
-
-def backtest_report_payload() -> dict[str, object]:
-    return {
-        **common_event("10000000-0000-4000-8000-000000000030"),
-        "report_id": "10000000-0000-4000-8000-000000000031",
-        "strategy_name": "trend-volatility",
-        "strategy_version": "1.0.0",
-        "data_started_at": "2025-01-01T00:00:00Z",
-        "data_ended_at": "2026-01-01T00:00:00Z",
-        "universe": [instrument()],
-        "parameters": {"lookback": 20},
-        "metrics": {
-            "total_return": "0.12",
-            "max_drawdown": "0.08",
-            "sharpe_ratio": "1.2",
-            "sortino_ratio": "1.5",
-            "trade_count": 42,
-            "win_rate": "0.55",
-            "profit_factor": "1.3",
-        },
-        "extra_metrics": {"turnover": "2.5"},
-    }
-
-
-def signal_payload() -> dict[str, object]:
-    return {
-        **common_event("10000000-0000-4000-8000-000000000040"),
-        "signal_id": "10000000-0000-4000-8000-000000000041",
-        "cycle_id": "10000000-0000-4000-8000-000000000021",
-        "strategy_name": "trend-volatility",
-        "strategy_version": "1.0.0",
-        "instrument": instrument(),
-        "action": "hold",
-        "confidence": "0.75",
-        "reference_price": "113456.78",
-        "timeframe": "1h",
-        "valid_until": "2026-08-20T11:00:00Z",
-        "rationale": "Trend and volatility filters disagree.",
-        "evidence_ids": ["candle:2026-08-20T10:00:00Z"],
-    }
-
-
-def order_event_payload() -> dict[str, object]:
-    return {
-        **common_event("10000000-0000-4000-8000-000000000050"),
-        "order_id": "10000000-0000-4000-8000-000000000051",
-        "cycle_id": "10000000-0000-4000-8000-000000000021",
-        "signal_id": "10000000-0000-4000-8000-000000000041",
-        "broker": "binance-paper",
-        "client_order_id": "paper-order-0001",
-        "broker_order_id": None,
-        "instrument": instrument(),
-        "side": "buy",
-        "order_type": "market",
-        "status": "requested",
-        "requested_quantity": "0.01",
-        "filled_quantity": "0",
-        "limit_price": None,
-        "stop_price": None,
-        "average_fill_price": None,
-        "fee": None,
-    }
+def ingestion_settings() -> AppSettings:
+    return AppSettings(
+        app_env="test",
+        auth=AuthSettings(ingestion_tokens=INGESTION_TOKEN),
+    )
 
 
 class FakeIngestionService:
@@ -216,6 +126,25 @@ class FakeIngestionService:
         )
 
 
+class ReplayingIngestionService(FakeIngestionService):
+    """Stands in for a service that recognises an already recorded key."""
+
+    async def ingest_heartbeat(
+        self,
+        command: HeartbeatRequest,
+        *,
+        idempotency_key: UUID,
+    ) -> IngestionReceipt:
+        self.commands.append(command)
+        return IngestionReceipt(
+            resource_id=command.event_id,
+            resource_type=ResourceType.HEARTBEAT,
+            status="replayed",
+            idempotency_key=idempotency_key,
+            received_at=datetime(2026, 8, 20, 10, 0, tzinfo=UTC),
+        )
+
+
 PayloadFactory = Callable[[], dict[str, object]]
 
 
@@ -235,7 +164,7 @@ def test_ingestion_endpoint_passes_valid_command_to_service(
     resource_type: str,
 ) -> None:
     service = FakeIngestionService()
-    app = create_app(AppSettings(app_env="test"), ingestion_service=service)
+    app = create_app(ingestion_settings(), ingestion_service=service)
     client = TestClient(app)
 
     response = client.post(path, json=payload_factory(), headers=AUTH_HEADERS)
@@ -248,7 +177,7 @@ def test_ingestion_endpoint_passes_valid_command_to_service(
 
 
 def test_openapi_publishes_all_ingestion_routes_and_headers() -> None:
-    client = TestClient(create_app(AppSettings(app_env="test")))
+    client = TestClient(create_app(ingestion_settings()))
 
     schema = client.get("/openapi.json").json()
 
@@ -271,7 +200,7 @@ def test_openapi_publishes_all_ingestion_routes_and_headers() -> None:
 
 
 def test_default_ingestion_service_returns_stable_503_error() -> None:
-    client = TestClient(create_app(AppSettings(app_env="test")))
+    client = TestClient(create_app(ingestion_settings()))
 
     response = client.post(
         "/v1/heartbeats",
@@ -288,7 +217,7 @@ def test_default_ingestion_service_returns_stable_503_error() -> None:
 
 
 def test_ingestion_requires_bearer_token() -> None:
-    client = TestClient(create_app(AppSettings(app_env="test")))
+    client = TestClient(create_app(ingestion_settings()))
 
     response = client.post(
         "/v1/heartbeats",
@@ -300,13 +229,44 @@ def test_ingestion_requires_bearer_token() -> None:
     assert response.json()["code"] == "unauthorized"
 
 
-def test_ingestion_requires_idempotency_key() -> None:
+def test_ingestion_rejects_an_unknown_bearer_token() -> None:
+    client = TestClient(create_app(ingestion_settings()))
+
+    response = client.post(
+        "/v1/heartbeats",
+        json=heartbeat_payload(),
+        headers={
+            "Authorization": "Bearer not-the-configured-token",
+            "Idempotency-Key": IDEMPOTENCY_KEY,
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+def test_ingestion_fails_closed_when_no_token_is_configured() -> None:
+    # AppSettings defaults to no configured token, which must reject every
+    # request rather than accept any bearer value.
     client = TestClient(create_app(AppSettings(app_env="test")))
 
     response = client.post(
         "/v1/heartbeats",
         json=heartbeat_payload(),
-        headers={"Authorization": "Bearer contract-test-token"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+
+
+def test_ingestion_requires_idempotency_key() -> None:
+    client = TestClient(create_app(ingestion_settings()))
+
+    response = client.post(
+        "/v1/heartbeats",
+        json=heartbeat_payload(),
+        headers={"Authorization": f"Bearer {INGESTION_TOKEN}"},
     )
 
     assert response.status_code == 422
@@ -316,7 +276,7 @@ def test_ingestion_requires_idempotency_key() -> None:
 def test_ingestion_returns_validation_error_envelope() -> None:
     payload = signal_payload()
     payload["confidence"] = "1.01"
-    client = TestClient(create_app(AppSettings(app_env="test")))
+    client = TestClient(create_app(ingestion_settings()))
 
     response = client.post(
         "/v1/signals",
@@ -327,3 +287,20 @@ def test_ingestion_returns_validation_error_envelope() -> None:
     assert response.status_code == 422
     assert response.json()["code"] == "validation_error"
     assert response.json()["details"]
+
+
+def test_replayed_receipt_answers_200_instead_of_201() -> None:
+    app = create_app(
+        ingestion_settings(),
+        ingestion_service=ReplayingIngestionService(),
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/heartbeats",
+        json=heartbeat_payload(),
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "replayed"

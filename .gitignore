@@ -13,3 +13,7 @@ __pycache__/
 dist/
 build/
 htmlcov/
+
+# Litter left by atomic writes while this tree lacks DELETE permission.
+# Remove the pattern once `icacls ... /grant <user>:(OI)(CI)M /T` has been run.
+*.tmp.*

@@ -17,6 +17,14 @@ class IngestionUnavailableError(RuntimeError):
     """Raised while the ingestion persistence service is not configured."""
 
 
+class IdempotencyConflictError(RuntimeError):
+    """The Idempotency-Key was replayed with a different request payload."""
+
+
+class DuplicateEventError(RuntimeError):
+    """The event_id was already recorded under a different Idempotency-Key."""
+
+
 class IngestionService(Protocol):
     async def ingest_heartbeat(
         self,
@@ -97,6 +105,4 @@ class UnavailableIngestionService:
 
     @staticmethod
     def _raise_unavailable() -> NoReturn:
-        raise IngestionUnavailableError(
-            "ingestion persistence is not configured"
-        )
+        raise IngestionUnavailableError("ingestion persistence is not configured")

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import secrets
 from typing import Annotated, Any, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Security
+from fastapi import APIRouter, Depends, Header, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from apps.api.errors import ApiError
@@ -25,12 +26,18 @@ bearer_scheme = HTTPBearer(auto_error=False)
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
         "model": IngestionReceipt,
-        "description": "A replay of a previously recorded idempotent request.",
+        "description": (
+            "A replay of a previously recorded idempotent request. The receipt "
+            "carries status=replayed and repeats the original resource_id."
+        ),
     },
-    401: {"model": ErrorResponse, "description": "Bearer token is missing."},
+    401: {"model": ErrorResponse, "description": "Bearer token is missing or invalid."},
     409: {
         "model": ErrorResponse,
-        "description": "The idempotency key was used with a different payload.",
+        "description": (
+            "idempotency_conflict: the key was reused with a different payload. "
+            "duplicate_event: the event_id was already stored under another key."
+        ),
     },
     422: {"model": ErrorResponse, "description": "Request validation failed."},
     503: {
@@ -42,28 +49,52 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 
+def _container(request: Request) -> AppContainer:
+    return cast(AppContainer, request.app.state.container)
+
+
 async def require_bearer_token(
+    request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None,
         Security(bearer_scheme),
     ],
 ) -> str:
-    if (
-        credentials is None
-        or credentials.scheme.lower() != "bearer"
-        or not credentials.credentials.strip()
-    ):
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise ApiError(
             status_code=401,
             code="unauthorized",
             message="a bearer token is required",
         )
-    return credentials.credentials
+
+    presented = credentials.credentials.strip()
+    accepted = _container(request).settings.auth.tokens
+    # Fails closed: with no configured token nothing is accepted. Comparison is
+    # constant time so a rejected token leaks no prefix information.
+    if not presented or not any(
+        secrets.compare_digest(presented, candidate) for candidate in accepted
+    ):
+        raise ApiError(
+            status_code=401,
+            code="unauthorized",
+            message="the bearer token was rejected",
+        )
+    return presented
 
 
 def get_ingestion_service(request: Request) -> IngestionService:
-    container = cast(AppContainer, request.app.state.container)
-    return container.ingestion
+    return _container(request).ingestion
+
+
+def _with_replay_status(
+    response: Response,
+    receipt: IngestionReceipt,
+) -> IngestionReceipt:
+    # A first write answers 201; an idempotent replay answers 200 so a retrying
+    # client can tell that nothing new was created.
+    if receipt.status == "replayed":
+        response.status_code = 200
+    return receipt
 
 
 BearerToken = Annotated[str, Depends(require_bearer_token)]
@@ -84,11 +115,13 @@ async def ingest_heartbeat(
     idempotency_key: IdempotencyKey,
     _token: BearerToken,
     service: IngestionServiceDependency,
+    response: Response,
 ) -> IngestionReceipt:
-    return await service.ingest_heartbeat(
+    receipt = await service.ingest_heartbeat(
         command,
         idempotency_key=idempotency_key,
     )
+    return _with_replay_status(response, receipt)
 
 
 @router.post(
@@ -102,11 +135,13 @@ async def ingest_bot_cycle(
     idempotency_key: IdempotencyKey,
     _token: BearerToken,
     service: IngestionServiceDependency,
+    response: Response,
 ) -> IngestionReceipt:
-    return await service.ingest_bot_cycle(
+    receipt = await service.ingest_bot_cycle(
         command,
         idempotency_key=idempotency_key,
     )
+    return _with_replay_status(response, receipt)
 
 
 @router.post(
@@ -120,11 +155,13 @@ async def ingest_backtest_report(
     idempotency_key: IdempotencyKey,
     _token: BearerToken,
     service: IngestionServiceDependency,
+    response: Response,
 ) -> IngestionReceipt:
-    return await service.ingest_backtest_report(
+    receipt = await service.ingest_backtest_report(
         command,
         idempotency_key=idempotency_key,
     )
+    return _with_replay_status(response, receipt)
 
 
 @router.post(
@@ -138,11 +175,13 @@ async def ingest_signal(
     idempotency_key: IdempotencyKey,
     _token: BearerToken,
     service: IngestionServiceDependency,
+    response: Response,
 ) -> IngestionReceipt:
-    return await service.ingest_signal(
+    receipt = await service.ingest_signal(
         command,
         idempotency_key=idempotency_key,
     )
+    return _with_replay_status(response, receipt)
 
 
 @router.post(
@@ -156,8 +195,10 @@ async def ingest_order_event(
     idempotency_key: IdempotencyKey,
     _token: BearerToken,
     service: IngestionServiceDependency,
+    response: Response,
 ) -> IngestionReceipt:
-    return await service.ingest_order_event(
+    receipt = await service.ingest_order_event(
         command,
         idempotency_key=idempotency_key,
     )
+    return _with_replay_status(response, receipt)
