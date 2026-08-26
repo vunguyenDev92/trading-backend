@@ -145,19 +145,23 @@ docker compose exec postgres psql -U trading -d trading \
 `position_open`, `order_rejected`) alongside the generic ones. The engine's
 `API_PUBLISHED_PORT` defaults to 8001 so its API does not collide with this one.
 
+## Read APIs
+
+`/bot/status`, `/bot/cycles/latest`, `/signals/latest`, and `/orders/latest`
+read from PostgreSQL (most recent row by `occurred_at`) whenever
+`PROVIDERS__INGESTION=postgres`; otherwise they fall back to the legacy shared
+JSON-file/memory `Storage`, unchanged. `/bot/status` has no dedicated table, so
+in Postgres mode it is derived from the latest `heartbeats` row instead of
+mirroring the JSON-file shape field for field.
+
+`/ready` probes the database with `SELECT 1` in Postgres mode: `200` with
+`"database": "ok"`, or `503` with `"database": "unreachable"`. In non-Postgres
+mode there is nothing to probe, so it always answers `ready`, as before.
+
 ## Known gaps
 
-- **Only heartbeats and bot cycles are published.** Signals and order events
-  have working endpoints but no producer yet: the engine's `Signal` has an
-  optional `entry_price` where `SignalRequest` requires a positive
-  `reference_price`, an optional `reason` where `rationale` must be non-empty,
-  and no `valid_until` at all. Those need deliberate fallbacks, not a blind map.
 - **Learning data has no contract.** `FeatureSnapshot` and `TradeExperience`
   live only in the engine's in-memory stores, so they are lost on restart.
   `POST /v1/feature-snapshots` and `POST /v1/trade-experiences` plus a paginated
   read API are what an offline trainer would need.
-- **Read APIs are still JSON-file backed.** `/bot/*`, `/signals/latest` and
-  `/orders/latest` do not read from PostgreSQL yet.
-- **`/ready` does not probe anything.** It reports the storage class name and
-  always answers `ready`, even with the database down.
 - **Redis is running but unused.**
