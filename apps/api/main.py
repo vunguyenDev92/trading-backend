@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -8,6 +8,8 @@ from config.logging import configure_logging
 from config.settings import AppSettings, get_settings
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from apps.api.errors import (
     ApiError,
@@ -18,14 +20,14 @@ from apps.api.errors import (
     validation_error_handler,
 )
 from apps.api.routes.ingestion import router as ingestion_router
-from trading_backend.bootstrap import AppContainer, build_container
+from trading_backend.bootstrap import build_container
 from trading_backend.ingestion import (
     DuplicateEventError,
     IdempotencyConflictError,
     IngestionService,
     IngestionUnavailableError,
 )
-from trading_backend.storage.serialization import JsonValue, to_jsonable
+from trading_backend.storage.serialization import JsonValue
 
 
 def create_app(
@@ -67,37 +69,47 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok", "service": app_settings.app_name}
 
-    @app.get("/ready", tags=["system"])
-    async def ready() -> dict[str, str]:
-        return {
-            "status": "ready",
-            "storage": container.storage.__class__.__name__,
-        }
+    @app.get("/ready", tags=["system"], response_model=None)
+    async def ready() -> dict[str, str] | JSONResponse:
+        body = {"status": "ready", "storage": container.storage.__class__.__name__}
+        if container.engine is None:
+            return body
+        try:
+            async with container.engine.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+        except Exception:
+            return JSONResponse(
+                status_code=503,
+                content={**body, "status": "not_ready", "database": "unreachable"},
+            )
+        return {**body, "database": "ok"}
 
     @app.get("/bot/status", tags=["bot"], response_model=None)
     async def bot_status() -> JsonValue:
-        return await _read_storage_value(container, "bot/status")
+        return await _or_404(container.read_model.bot_status(), "bot/status")
 
     @app.get("/bot/cycles/latest", tags=["bot"], response_model=None)
     async def latest_bot_cycle() -> JsonValue:
-        return await _read_storage_value(container, "bot/cycles/latest")
+        return await _or_404(
+            container.read_model.latest_bot_cycle(), "bot/cycles/latest"
+        )
 
     @app.get("/signals/latest", tags=["trading"], response_model=None)
     async def latest_signal() -> JsonValue:
-        return await _read_storage_value(container, "signals/latest")
+        return await _or_404(container.read_model.latest_signal(), "signals/latest")
 
     @app.get("/orders/latest", tags=["trading"], response_model=None)
     async def latest_order() -> JsonValue:
-        return await _read_storage_value(container, "orders/latest")
+        return await _or_404(container.read_model.latest_order_event(), "orders/latest")
 
     return app
 
 
-async def _read_storage_value(container: AppContainer, key: str) -> JsonValue:
-    value = await container.storage.get(key)
-    if value is None:
+async def _or_404(value: Awaitable[JsonValue | None], key: str) -> JsonValue:
+    result = await value
+    if result is None:
         raise HTTPException(status_code=404, detail=f"storage key not found: {key}")
-    return to_jsonable(value)
+    return result
 
 
 app = create_app()
