@@ -19,7 +19,9 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     MetaData,
@@ -190,6 +192,89 @@ class OrderEvent(InstrumentMixin, IngestionEventMixin, Base):
 
     __table_args__ = (
         Index("ix_order_events_bot_id_occurred_at", "bot_id", "occurred_at"),
+    )
+
+
+class LearningObservation(Base):
+    """One recorded M1/M5/M15/H1 feature snapshot for the ML pipeline.
+
+    ``id`` is derived deterministically from ``symbol``, ``captured_at``,
+    ``feature_schema_version`` and ``strategy_parameter_hash`` (see
+    ``trading_backend.contracts.v1.learning.derive_observation_id``), so a
+    retried write is naturally idempotent without a client-supplied key.
+    """
+
+    __tablename__ = "learning_observations"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    run_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=False, index=True
+    )
+    symbol: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    captured_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    feature_schema_version: Mapped[str] = mapped_column(
+        String(16), nullable=False, index=True
+    )
+    strategy_parameter_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    m1_features: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    m5_features: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    m15_features: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    h1_features: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    event_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict
+    )
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_learning_observations_symbol_captured_at", "symbol", "captured_at"),
+    )
+
+
+class ForwardOutcomeLabel(Base):
+    """The v1 triple-barrier outcome for one ``LearningObservation``.
+
+    ``ambiguous`` marks the case where both barriers were touched within the
+    same candle and the order of touch cannot be determined; such rows are
+    excluded from training by the reader, not by this table.
+    """
+
+    __tablename__ = "forward_outcome_labels"
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    bot_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    run_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=False, index=True
+    )
+    observation_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("learning_observations.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    label_schema_version: Mapped[str] = mapped_column(
+        String(16), nullable=False, index=True
+    )
+    horizon_candles: Mapped[int] = mapped_column(Integer, nullable=False)
+    atr_value: Mapped[Decimal] = mapped_column(RATIO, nullable=False)
+    upper_barrier: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    lower_barrier: Mapped[Decimal] = mapped_column(AMOUNT, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    ambiguous: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    resolved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    event_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict
+    )
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 

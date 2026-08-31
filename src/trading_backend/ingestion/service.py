@@ -11,18 +11,16 @@ from trading_backend.contracts.v1 import (
     OrderEventRequest,
     SignalRequest,
 )
+from trading_backend.idempotency import (
+    DuplicateEventError as DuplicateEventError,
+)
+from trading_backend.idempotency import (
+    IdempotencyConflictError as IdempotencyConflictError,
+)
 
 
 class IngestionUnavailableError(RuntimeError):
     """Raised while the ingestion persistence service is not configured."""
-
-
-class IdempotencyConflictError(RuntimeError):
-    """The Idempotency-Key was replayed with a different request payload."""
-
-
-class DuplicateEventError(RuntimeError):
-    """The event_id was already recorded under a different Idempotency-Key."""
 
 
 class IngestionService(Protocol):

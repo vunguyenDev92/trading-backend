@@ -101,6 +101,54 @@ def signal_payload(event_id: str = SIGNAL_EVENT_ID) -> dict[str, object]:
     }
 
 
+def learning_observation_payload(
+    *,
+    symbol: str = "BTCUSDT",
+    captured_at: str = "2026-08-20T10:00:00Z",
+    feature_schema_version: str = "1.0",
+    strategy_parameter_hash: str = "hash-abc123",
+) -> dict[str, object]:
+    return {
+        "schema_version": "1.0",
+        "bot_id": "paper-bot-01",
+        "run_id": RUN_ID,
+        "symbol": symbol,
+        "captured_at": captured_at,
+        "feature_schema_version": feature_schema_version,
+        "strategy_parameter_hash": strategy_parameter_hash,
+        "m1_features": {"return_1": "0.0012", "range_pct": "0.0034"},
+        "m5_features": {"return_1": "0.0056", "range_pct": "0.0078"},
+        "m15_features": {"return_1": "0.0090", "range_pct": "0.0102"},
+        "h1_features": {"return_1": "0.0123", "range_pct": "0.0145"},
+        "metadata": {"environment": "paper"},
+    }
+
+
+def forward_outcome_label_payload(
+    *,
+    observation_id: str,
+    outcome: str = "buy",
+    ambiguous: bool = False,
+    label_schema_version: str = "1.0",
+    horizon_candles: int = 60,
+) -> dict[str, object]:
+    return {
+        "schema_version": "1.0",
+        "bot_id": "paper-bot-01",
+        "run_id": RUN_ID,
+        "observation_id": observation_id,
+        "label_schema_version": label_schema_version,
+        "horizon_candles": horizon_candles,
+        "atr_value": "0.0015",
+        "upper_barrier": "113600.00",
+        "lower_barrier": "113300.00",
+        "outcome": outcome,
+        "ambiguous": ambiguous,
+        "resolved_at": "2026-08-20T11:00:00Z",
+        "metadata": {},
+    }
+
+
 def order_event_payload(event_id: str = ORDER_EVENT_ID) -> dict[str, object]:
     return {
         **common_event(event_id),
