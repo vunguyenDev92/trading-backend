@@ -170,6 +170,9 @@ class LearningSample(ContractModel):
     label_id: UUID
     label_schema_version: ShortText
     horizon_candles: int
+    atr_value: PositiveDecimal
+    upper_barrier: PositiveDecimal
+    lower_barrier: PositiveDecimal
     outcome: LabelOutcome
     ambiguous: bool
     resolved_at: AwareDatetime
