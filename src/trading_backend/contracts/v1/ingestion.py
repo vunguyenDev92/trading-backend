@@ -109,6 +109,8 @@ class ResourceType(StrEnum):
     BACKTEST_REPORT = "backtest_report"
     SIGNAL = "signal"
     ORDER_EVENT = "order_event"
+    LEARNING_OBSERVATION = "learning_observation"
+    FORWARD_OUTCOME_LABEL = "forward_outcome_label"
 
 
 class Instrument(ContractModel):
@@ -233,6 +235,7 @@ ErrorCode = Literal[
     "idempotency_conflict",
     "duplicate_event",
     "ingestion_unavailable",
+    "observation_not_found",
 ]
 
 

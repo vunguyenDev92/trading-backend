@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import secrets
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response, Security
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, Depends, Header, Request, Response
 
-from apps.api.errors import ApiError
-from trading_backend.bootstrap import AppContainer
+from apps.api.routes.deps import BearerToken, container
 from trading_backend.contracts.v1 import (
     BacktestReportRequest,
     BotCycleRequest,
@@ -21,7 +18,6 @@ from trading_backend.contracts.v1 import (
 from trading_backend.ingestion import IngestionService
 
 router = APIRouter(prefix="/v1", tags=["ingestion"])
-bearer_scheme = HTTPBearer(auto_error=False)
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
@@ -49,41 +45,8 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 
-def _container(request: Request) -> AppContainer:
-    return cast(AppContainer, request.app.state.container)
-
-
-async def require_bearer_token(
-    request: Request,
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None,
-        Security(bearer_scheme),
-    ],
-) -> str:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise ApiError(
-            status_code=401,
-            code="unauthorized",
-            message="a bearer token is required",
-        )
-
-    presented = credentials.credentials.strip()
-    accepted = _container(request).settings.auth.tokens
-    # Fails closed: with no configured token nothing is accepted. Comparison is
-    # constant time so a rejected token leaks no prefix information.
-    if not presented or not any(
-        secrets.compare_digest(presented, candidate) for candidate in accepted
-    ):
-        raise ApiError(
-            status_code=401,
-            code="unauthorized",
-            message="the bearer token was rejected",
-        )
-    return presented
-
-
 def get_ingestion_service(request: Request) -> IngestionService:
-    return _container(request).ingestion
+    return container(request).ingestion
 
 
 def _with_replay_status(
@@ -97,7 +60,6 @@ def _with_replay_status(
     return receipt
 
 
-BearerToken = Annotated[str, Depends(require_bearer_token)]
 IngestionServiceDependency = Annotated[
     IngestionService,
     Depends(get_ingestion_service),

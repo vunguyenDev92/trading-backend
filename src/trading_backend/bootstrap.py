@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from trading_backend.db.session import create_database_engine, create_session_factory
 from trading_backend.ingestion import IngestionService, UnavailableIngestionService
 from trading_backend.ingestion.postgres import PostgresIngestionService
+from trading_backend.learning import LearningService, UnavailableLearningService
+from trading_backend.learning.postgres import PostgresLearningService
 from trading_backend.reads import LegacyStorageReadModelService, ReadModelService
 from trading_backend.reads.postgres import PostgresReadModelService
 from trading_backend.storage.base import Storage
@@ -20,6 +22,7 @@ class AppContainer:
     settings: AppSettings
     storage: Storage[object]
     ingestion: IngestionService
+    learning: LearningService
     read_model: ReadModelService
     # Present only when ingestion is backed by PostgreSQL; the API disposes of
     # it on shutdown.
@@ -39,16 +42,18 @@ def _build_storage(settings: AppSettings) -> Storage[object]:
 def build_container(
     settings: AppSettings,
     ingestion_service: IngestionService | None = None,
+    learning_service: LearningService | None = None,
 ) -> AppContainer:
     storage = _build_storage(settings)
 
     # An injected service always wins, which is what keeps the API testable
     # without a database.
-    if ingestion_service is not None:
+    if ingestion_service is not None or learning_service is not None:
         return AppContainer(
             settings=settings,
             storage=storage,
-            ingestion=ingestion_service,
+            ingestion=ingestion_service or UnavailableIngestionService(),
+            learning=learning_service or UnavailableLearningService(),
             read_model=LegacyStorageReadModelService(storage),
         )
 
@@ -59,6 +64,7 @@ def build_container(
             settings=settings,
             storage=storage,
             ingestion=PostgresIngestionService(session_factory),
+            learning=PostgresLearningService(session_factory),
             read_model=PostgresReadModelService(session_factory),
             engine=engine,
         )
@@ -67,5 +73,6 @@ def build_container(
         settings=settings,
         storage=storage,
         ingestion=UnavailableIngestionService(),
+        learning=UnavailableLearningService(),
         read_model=LegacyStorageReadModelService(storage),
     )

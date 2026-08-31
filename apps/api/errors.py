@@ -13,6 +13,7 @@ from trading_backend.ingestion import (
     IdempotencyConflictError,
     IngestionUnavailableError,
 )
+from trading_backend.learning import InvalidCursorError, ObservationNotFoundError
 
 
 class ApiError(Exception):
@@ -65,6 +66,24 @@ async def duplicate_event_handler(
     error = cast(DuplicateEventError, exc)
     response = ErrorResponse(code="duplicate_event", message=str(error))
     return JSONResponse(status_code=409, content=response.model_dump(mode="json"))
+
+
+async def observation_not_found_handler(
+    _request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    error = cast(ObservationNotFoundError, exc)
+    response = ErrorResponse(code="observation_not_found", message=str(error))
+    return JSONResponse(status_code=404, content=response.model_dump(mode="json"))
+
+
+async def invalid_cursor_handler(
+    _request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    error = cast(InvalidCursorError, exc)
+    response = ErrorResponse(code="validation_error", message=str(error))
+    return JSONResponse(status_code=422, content=response.model_dump(mode="json"))
 
 
 async def validation_error_handler(

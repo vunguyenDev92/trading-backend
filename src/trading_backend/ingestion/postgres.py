@@ -11,15 +11,12 @@ Every write records two rows in one transaction: the event itself and a row in
 
 from __future__ import annotations
 
-import hashlib
-import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
 
 from trading_backend.contracts.v1 import (
     BacktestReportRequest,
@@ -39,26 +36,11 @@ from trading_backend.db.models import (
     Base,
     BotCycle,
     Heartbeat,
-    IngestionKey,
     OrderEvent,
     Signal,
 )
 from trading_backend.db.session import SessionFactory
-from trading_backend.ingestion.service import (
-    DuplicateEventError,
-    IdempotencyConflictError,
-)
-
-
-def request_fingerprint(command: BaseModel) -> str:
-    """SHA-256 over the canonical JSON body.
-
-    Key ordering and separators are pinned so that a semantically identical
-    retry always produces the same digest.
-    """
-    payload = command.model_dump(mode="json")
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+from trading_backend.idempotency import record_with_idempotency
 
 
 def _event_columns(command: IngestionEvent, received_at: datetime) -> dict[str, Any]:
@@ -90,20 +72,6 @@ def _decimal_map_json(values: dict[str, Decimal]) -> dict[str, str]:
     # Decimals are stored as strings inside JSONB; PostgreSQL's `numeric` JSON
     # representation would otherwise round-trip through a float.
     return {key: str(value) for key, value in values.items()}
-
-
-def _replay_receipt(existing: IngestionKey, fingerprint: str) -> IngestionReceipt:
-    if existing.request_fingerprint != fingerprint:
-        raise IdempotencyConflictError(
-            "the idempotency key was already used with a different payload"
-        )
-    return IngestionReceipt(
-        resource_id=existing.resource_id,
-        resource_type=ResourceType(existing.resource_type),
-        status="replayed",
-        idempotency_key=existing.idempotency_key,
-        received_at=existing.received_at,
-    )
 
 
 class PostgresIngestionService:
@@ -270,39 +238,19 @@ class PostgresIngestionService:
         resource_id: UUID,
         received_at: datetime,
     ) -> IngestionReceipt:
-        fingerprint = request_fingerprint(command)
-        async with self._session_factory() as session:
-            existing = await session.get(IngestionKey, idempotency_key)
-            if existing is not None:
-                return _replay_receipt(existing, fingerprint)
-
-            session.add(row)
-            session.add(
-                IngestionKey(
-                    idempotency_key=idempotency_key,
-                    resource_type=resource_type.value,
-                    resource_id=resource_id,
-                    request_fingerprint=fingerprint,
-                    received_at=received_at,
-                )
-            )
-            try:
-                await session.commit()
-            except IntegrityError as error:
-                await session.rollback()
-                # Either a concurrent request won the race for this key, or the
-                # event itself was already stored under a different key.
-                concurrent = await session.get(IngestionKey, idempotency_key)
-                if concurrent is not None:
-                    return _replay_receipt(concurrent, fingerprint)
-                raise DuplicateEventError(
-                    "the event was already recorded under a different "
-                    "idempotency key"
-                ) from error
-
-            return IngestionReceipt(
-                resource_id=resource_id,
-                resource_type=resource_type,
-                idempotency_key=idempotency_key,
-                received_at=received_at,
-            )
+        write = await record_with_idempotency(
+            self._session_factory,
+            command=command,
+            row=row,
+            idempotency_key=idempotency_key,
+            resource_type=resource_type.value,
+            resource_id=resource_id,
+            received_at=received_at,
+        )
+        return IngestionReceipt(
+            resource_id=write.resource_id,
+            resource_type=resource_type,
+            status=write.status,
+            idempotency_key=write.idempotency_key,
+            received_at=write.received_at,
+        )

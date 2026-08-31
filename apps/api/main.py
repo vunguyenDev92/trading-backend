@@ -17,9 +17,12 @@ from apps.api.errors import (
     duplicate_event_handler,
     idempotency_conflict_handler,
     ingestion_unavailable_handler,
+    invalid_cursor_handler,
+    observation_not_found_handler,
     validation_error_handler,
 )
 from apps.api.routes.ingestion import router as ingestion_router
+from apps.api.routes.learning import router as learning_router
 from trading_backend.bootstrap import build_container
 from trading_backend.ingestion import (
     DuplicateEventError,
@@ -27,16 +30,22 @@ from trading_backend.ingestion import (
     IngestionService,
     IngestionUnavailableError,
 )
+from trading_backend.learning import (
+    InvalidCursorError,
+    LearningService,
+    ObservationNotFoundError,
+)
 from trading_backend.storage.serialization import JsonValue
 
 
 def create_app(
     settings: AppSettings | None = None,
     ingestion_service: IngestionService | None = None,
+    learning_service: LearningService | None = None,
 ) -> FastAPI:
     app_settings = settings or get_settings()
     configure_logging(app_settings.logging)
-    container = build_container(app_settings, ingestion_service)
+    container = build_container(app_settings, ingestion_service, learning_service)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -62,8 +71,11 @@ def create_app(
         idempotency_conflict_handler,
     )
     app.add_exception_handler(DuplicateEventError, duplicate_event_handler)
+    app.add_exception_handler(ObservationNotFoundError, observation_not_found_handler)
+    app.add_exception_handler(InvalidCursorError, invalid_cursor_handler)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.include_router(ingestion_router)
+    app.include_router(learning_router)
 
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
